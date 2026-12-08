@@ -73,6 +73,9 @@
     td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
     tbody tr { cursor: default; transition: background .12s; }
     tbody tr:hover, tbody tr.hi { background: var(--panel-2); }
+    .zsel { font-size: 11px; font-weight: 700; color: #18181b; border: 0; border-radius: 4px; padding: 2px 4px; min-width: 58px; cursor: pointer; appearance: auto; }
+    .zsel.ov { box-shadow: 0 0 0 2px var(--text); }
+    .zsel option { background: #fff; color: #18181b; }
     .zp { display: inline-block; font-size: 11px; font-weight: 700; color: #18181b; border-radius: 4px; padding: 1px 7px; min-width: 44px; text-align: center; }
     td.fast { font-weight: 700; }
     .it { font-size: 11px; color: var(--mute); margin-left: 8px; }
@@ -137,9 +140,10 @@
     const id = new URLSearchParams(location.search).get("id");
     const FAMC = (f) => `var(--${["run", "bike", "swim", "ski", "strength", "walk"].includes(f) ? f : "other"})`;
     const ZC = (z) => `var(--z-${z})`;
+    const ZOPTS = ["easy", "ap1", "ap2", "ap3", "nm", "rest"];
     const clock = (s) => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`; };
     const km = (m) => (m == null ? "–" : m >= 995 ? (m / 1000).toFixed(2) + " km" : Math.round(m) + " m");
-    let act = null, session = null, data = null, result = null, family = "other", zones = {}, lapLoads = [], rhr = null;
+    let act = null, session = null, data = null, result = null, family = "other", zones = {}, lapLoads = [], rhr = null, lapZones = {};
     const M = NdureMetrics(sb);
 
     const INT = { warmup: "warm-up", cooldown: "cool-down", recovery: "recovery", rest: "rest", interval: "interval", other: "" };
@@ -161,11 +165,13 @@
     }
 
     async function load(refresh) {
-      const [a, s, z] = await Promise.all([
+      const [a, s, z, lz] = await Promise.all([
         sb.from("garmin_activities").select("activity_id,date,start_local,name,sport_key,family,duration_s,distance_m,avg_hr,max_hr,elev_m").eq("activity_id", id).maybeSingle(),
         sb.from("diary_sessions").select("sport_raw,rpe,pain,pain_where,structure,note").eq("activity_id", id).maybeSingle(),
         sb.from("user_settings").select("zones").maybeSingle(),
+        sb.from("lap_zones").select("zones").eq("activity_id", id).maybeSingle(),
       ]);
+      lapZones = lz.data?.zones || {};
       if (a.data) rhr = (await sb.from("days").select("rhr").eq("date", a.data.date).maybeSingle()).data?.rhr ?? null;
       act = a.data; session = s.data;
       if (!act) { $("chart").innerHTML = '<div class="loading">Activity not found. Sync Garmin from the calendar first.</div>'; return; }
@@ -176,7 +182,7 @@
         data = saved && saved.laps ? saved : await invoke({ action: "streams", activity_id: Number(id), refresh: !!refresh });
       } catch (e) { $("chart").innerHTML = `<div class="loading">${esc(e.message)}</div>`; return; }
       zones = z.data?.zones || {};
-      result = L.analyse(data.series, family, zones, data.laps);
+      result = L.analyse(data.series, family, zones, data.laps, lapZones);
       if (!result) { $("chart").innerHTML = '<div class="loading">Garmin has no detailed track for this activity.</div>'; return; }
       render();
     }
@@ -255,7 +261,7 @@
 
       // ---- load ----
       const ld = L.load(r, family, act.sport_key, zones, rhr);
-      M.save([M.compute(act, data, zones, rhr)]).catch(() => {});
+      M.save([M.compute(act, { ...data, lapZones }, zones, rhr)]).catch(() => {});
       const parts = [];
       if (ld.basis === "trimp") {
         parts.push(`TRIMP with resting HR ${ld.rest}${rhr ? " (Garmin, that day)" : " (Settings)"} and max HR ${ld.max}`);
@@ -295,10 +301,25 @@
       $("laps-sub").textContent = r.hasSpeed ? "pace from the speed sensor" : "";
       $("laps").innerHTML = `<thead><tr><th>#</th><th>Zone</th><th>Start</th><th>Time</th><th>Distance</th><th>${paceUnit() === "speed" ? "Speed" : "Pace"}</th><th>Avg HR</th><th>Max HR</th>${pw ? "<th>Power</th>" : ""}${lapLoads.some(Boolean) ? "<th>HR load</th><th>Body load</th>" : ""}</tr></thead>
         <tbody>${laps.map((l, k) => `<tr data-k="${k}">
-          <td>${l.n}</td><td><span class="zp" style="background:${ZC(l.zone)}">${L.SHORT[l.zone]}</span>${l.intensity && l.intensity !== "active" ? `<span class="it">${esc(INT[l.intensity] || l.intensity)}</span>` : ""}</td>
+          <td>${l.n}</td><td><select class="zsel${l.override ? " ov" : ""}" data-n="${l.n}" style="background:${ZC(l.zone)}" aria-label="Zone for lap ${l.n}" title="${l.override ? `Set by you · detected: ${L.LABEL[l.auto]}` : "Detected · change if it's wrong"}">${ZOPTS.map((z) => `<option value="${z}" ${z === l.zone ? "selected" : ""}>${L.SHORT[z]}${l.override && z === l.auto ? " (auto)" : ""}</option>`).join("")}${l.override ? `<option value="">↺ Auto (${L.SHORT[l.auto]})</option>` : ""}</select>${l.intensity && l.intensity !== "active" ? `<span class="it">${esc(INT[l.intensity] || l.intensity)}</span>` : ""}</td>
           <td>${clock(l.t0)}</td><td>${clock(l.dur)}</td><td>${km(l.dist)}</td>
           <td class="${l.fast ? "fast" : ""}">${fmtSpeed(l.speed)}</td><td>${l.hr ?? "–"}</td><td>${l.hrMax ?? "–"}</td>${pw ? `<td>${l.power ?? "–"}</td>` : ""}${lapLoads.some(Boolean) ? `<td>${lapLoads[k] ? lapLoads[k].hr.toFixed(1) : "–"}</td><td>${lapLoads[k] ? lapLoads[k].body.toFixed(1) : "–"}</td>` : ""}</tr>`).join("")}</tbody>`;
       document.querySelectorAll("#laps tbody tr").forEach((tr) => { tr.onmouseenter = () => highlight(+tr.dataset.k); tr.onmouseleave = () => highlight(-1); });
+      document.querySelectorAll("#laps .zsel").forEach((el) => (el.onchange = () => setLapZone(+el.dataset.n, el.value)));
+    }
+
+    // correct a lap's zone by hand: saved per activity, everything (chart, time in zone, load, dashboard) follows
+    async function setLapZone(n, zone) {
+      const lap = result.laps.find((l) => l.n === n);
+      const auto = lap.override ? lap.auto : lap.zone;
+      if (!zone || zone === auto) delete lapZones[n]; else lapZones[n] = zone;
+      const y = scrollY;
+      result = L.analyse(data.series, family, zones, data.laps, lapZones);
+      render(); scrollTo(0, y);
+      const { error } = Object.keys(lapZones).length
+        ? await sb.from("lap_zones").upsert({ activity_id: Number(id), zones: lapZones, updated_at: new Date().toISOString() }, { onConflict: "user_id,activity_id" })
+        : await sb.from("lap_zones").delete().eq("activity_id", Number(id));
+      if (error) toast(error.message, true);
     }
 
     // Garmin workout steps → readable lines, repeats folded: "6 × (0:10 active, 0:25 recovery)"

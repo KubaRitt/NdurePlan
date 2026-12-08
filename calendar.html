@@ -539,9 +539,10 @@
     async function lapsFor(id, fam) {
       if (lapCache.has(id)) return lapCache.get(id);
       const p = (async () => {
-        const [zones, saved] = await Promise.all([M.settings(), savedActivity(id)]);
+        const [zones, saved0, lz] = await Promise.all([M.settings(), savedActivity(id), sb.from("lap_zones").select("zones").eq("activity_id", id).maybeSingle()]);
+        const saved = { ...saved0, lapZones: lz.data?.zones || null };
         const act = actById(id);
-        const res = NdureLaps.analyse(saved.series, fam, zones, saved.laps);
+        const res = NdureLaps.analyse(saved.series, fam, zones, saved.laps, saved.lapZones);
         const rhr = act ? data.days[act.date]?.rhr : null;
         if (res && act) { res.ld = NdureLaps.load(res, fam, act.sport_key, zones, rhr); M.save([M.compute(act, saved, zones, rhr)]).catch(() => {}); }
         return res;

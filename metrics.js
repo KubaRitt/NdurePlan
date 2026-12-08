@@ -11,16 +11,18 @@
     // rhr = that day's resting heart rate (Garmin), used by the HR load
     function compute(act, saved, zones, rhr) {
       const fam = act.family || "other";
-      let res = saved && saved.series && saved.series.t ? L.analyse(saved.series, fam, zones, saved.laps) : null;
+      let res = saved && saved.series && saved.series.t ? L.analyse(saved.series, fam, zones, saved.laps, saved.lapZones) : null;
       if (!res) {
         // no track: only strength / HIIT can still be scored, from the duration
         const ld0 = L.load({ s: { dt: [act.duration_s || 0], n: 1 }, laps: [] }, fam, act.sport_key, zones, rhr);
         if (ld0.basis !== "fixed") return null;
-        return row(act, ld0, null, zones, rhr);
+        return row(act, ld0, null, zones, rhr, saved?.lapZones);
       }
-      return row(act, L.load(res, fam, act.sport_key, zones, rhr), res, zones, rhr);
+      return row(act, L.load(res, fam, act.sport_key, zones, rhr), res, zones, rhr, saved?.lapZones);
     }
-    const key = (zones, act, rhr) => L.calcKey(zones, act.family || "other") + "|" + (rhr ?? "") + "|h3";
+    // lap zones set by hand are part of the key, so changing one recalculates that activity
+    const ovKey = (ov) => (ov && Object.keys(ov).length ? "|z" + Object.entries(ov).sort((a, b) => a[0] - b[0]).map(([k, v]) => k + v).join(",") : "");
+    const key = (zones, act, rhr, ov) => L.calcKey(zones, act.family || "other") + "|" + (rhr ?? "") + "|h3" + ovKey(ov);
 
     // Second-by-second distributions for the dashboard:
     //   hr: { "140": seconds at 140 bpm, … } (1 bpm bins, grouped by zone on the dashboard)
@@ -44,13 +46,13 @@
       const r = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(Math.round) : Math.round(v)]));
       return { hr: r(hr), sp: r(sp), unit: pace ? "pace" : "kmh" };
     }
-    function row(act, ld, res, zones, rhr) {
+    function row(act, ld, res, zones, rhr, ov) {
       return {
         activity_id: act.activity_id, date: act.date, family: act.family,
         hr_load: ld.hr, body_load: ld.body, basis: ld.basis, descent_m: ld.descent ?? null,
         nm_reps: res ? res.counts.reps : 0, tiz: res ? Object.fromEntries(Object.entries(res.tiz).map(([k, v]) => [k, Math.round(v)])) : null,
         hist: res ? hist(res.s, act.family) : null,
-        calc_key: key(zones, act, rhr), updated_at: new Date().toISOString(),
+        calc_key: key(zones, act, rhr, ov), updated_at: new Date().toISOString(),
       };
     }
     async function save(rows) {
@@ -75,12 +77,18 @@
         const { data: ds } = await sb.from("days").select("date, rhr").gte("date", dates[0]).lte("date", dates[dates.length - 1]);
         for (const d of ds || []) if (d.rhr) rhr[d.date] = d.rhr;
       }
-      const stale = acts.filter((a) => !out[a.activity_id] || out[a.activity_id].calc_key !== key(zones, a, rhr[a.date]));
+      // lap zones set by hand
+      const ov = {};
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data } = await sb.from("lap_zones").select("activity_id, zones").in("activity_id", ids.slice(i, i + 200));
+        for (const r of data || []) ov[r.activity_id] = r.zones;
+      }
+      const stale = acts.filter((a) => !out[a.activity_id] || out[a.activity_id].calc_key !== key(zones, a, rhr[a.date], ov[a.activity_id]));
       for (let i = 0; i < stale.length; i += 6) {
         const batch = stale.slice(i, i + 6);
         onProgress && onProgress(i, stale.length);
         const { data: streams } = await sb.from("activity_streams").select("activity_id, series, laps").in("activity_id", batch.map((a) => a.activity_id));
-        const byId = Object.fromEntries((streams || []).map((s) => [s.activity_id, s]));
+        const byId = Object.fromEntries((streams || []).map((s) => [s.activity_id, { ...s, lapZones: ov[s.activity_id] }]));
         const rows = await save(batch.map((a) => compute(a, byId[a.activity_id], zones, rhr[a.date])));
         for (const r of rows) out[r.activity_id] = r;
       }

@@ -186,7 +186,8 @@
 
   // ---- laps ---------------------------------------------------------------
   // fitLaps: laps recorded by the watch (preferred). Without them, laps are detected from the track.
-  function analyse(series, family, settings, fitLaps) {
+  // overrides: { lapNumber: zone } set by hand in the activity view; they win over the detection.
+  function analyse(series, family, settings, fitLaps, overrides) {
     if (!series || !series.t || series.t.length < 10) return null;
     const s = prep(series);
     const key = zoneKey(family);
@@ -194,7 +195,7 @@
     const nm = { ...DEFAULT_NM, ...(z || {}) };
     if (Array.isArray(fitLaps) && fitLaps.length) {
       const w = fromWatch(s, family, fitLaps, z, nm);
-      return finish(s, w.laps, z, { hasSpeed: w.hasSpeed, hasPower: w.hasPower, typical: w.typical, key, source: "watch" });
+      return finish(s, w.laps, z, { hasSpeed: w.hasSpeed, hasPower: w.hasPower, typical: w.typical, key, source: "watch", overrides });
     }
     const { segs, hasSpeed, hasPower } = segment(s, family);
     const end = (i1) => (i1 < s.n ? s.t[i1] : s.t[s.n - 1] + s.dt[s.n - 1]);
@@ -230,14 +231,20 @@
       l.label = LABEL[l.zone];
       l.fast = l.kind === "effort";
     });
-    return finish(s, laps, z, { hasSpeed, hasPower, typical, key, source: "auto" });
+    return finish(s, laps, z, { hasSpeed, hasPower, typical, key, source: "auto", overrides });
   }
 
   // time in zone: heart rate per second, except neuromuscular reps count as NM
+  // and laps whose zone you set by hand count fully in that zone
   function finish(s, laps, z, o) {
+    const ov = o.overrides || {};
+    for (const l of laps) {
+      const want = ov[l.n];
+      if (want && LABEL[want] && want !== "none") { l.auto = l.zone; l.zone = want; l.label = LABEL[want]; l.fast = want === "nm"; l.override = true; }
+    }
     const tiz = Object.fromEntries(ORDER.map((k) => [k, 0]));
     for (const l of laps) for (let i = l.i0; i < l.i1; i++) {
-      const zone = l.zone === "nm" ? "nm" : hrZone(s.hr ? s.hr[i] : null, z);
+      const zone = l.override || l.zone === "nm" ? l.zone : hrZone(s.hr ? s.hr[i] : null, z);
       tiz[zone] += s.dt[i];
     }
     const counts = { reps: laps.filter((l) => l.zone === "nm").length };
