@@ -74,6 +74,18 @@
     </section>
 
     <!-- ZONES -->
+    <!-- ACCOUNT -->
+    <section class="card">
+      <h2>Password</h2>
+      <p class="help">Set a new password for <b id="acct-email"></b>. You stay signed in.</p>
+      <form class="r2" id="pw-form" autocomplete="on">
+        <input type="email" id="pw-user" autocomplete="username" hidden>
+        <input type="password" id="pw-new" minlength="8" required placeholder="New password (8+ characters)" autocomplete="new-password" style="max-width:260px">
+        <button class="inline" type="submit">Save password</button>
+      </form>
+      <p class="msg" id="pw-msg"></p>
+    </section>
+
     <!-- COACH SHARING -->
     <section class="card">
       <div class="top"><h2>Coach</h2><span class="pill" id="share-pill">private</span></div>
@@ -358,12 +370,20 @@
       renderShare();
     };
 
+    $("pw-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const { error } = await sb.auth.updateUser({ password: $("pw-new").value });
+      if (error) return msg("pw-msg", error.message, "err");
+      $("pw-new").value = ""; msg("pw-msg", "Password saved. Use it next time you sign in.", "ok");
+    };
+
     $("logout").onclick = () => sb.auth.signOut();
     (async () => {
       const { data } = await sb.auth.getSession();
       if (!data.session) return location.replace("index.html");
       me = data.session.user;
       await NdureView(sb, data.session);
+      $("acct-email").textContent = me.email; $("pw-user").value = me.email;
       $("app").hidden = false;
       const { data: row } = await sb.from("user_settings").select("zones").eq("user_id", me.id).maybeSingle();
       zones = row?.zones || {};
