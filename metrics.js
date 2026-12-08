@@ -3,9 +3,11 @@
 (function (root) {
   const L = root.NdureLaps;
 
-  function NdureMetrics(sb) {
+  // uid: whose activities (yours, or an athlete you coach). Results are only saved for your own.
+  function NdureMetrics(sb, uid, canSave = true) {
     let settingsP = null;
-    const settings = () => (settingsP ??= sb.from("user_settings").select("zones").maybeSingle().then((r) => r.data?.zones || {}));
+    const own = (q) => (uid ? q.eq("user_id", uid) : q);
+    const settings = () => (settingsP ??= own(sb.from("user_settings").select("zones")).maybeSingle().then((r) => r.data?.zones || {}));
 
     // One activity → metrics row (needs its garmin_activities row and, except for fixed-rate sports, the saved track)
     // rhr = that day's resting heart rate (Garmin), used by the HR load
@@ -57,7 +59,7 @@
     }
     async function save(rows) {
       rows = rows.filter(Boolean);
-      if (rows.length) await sb.from("activity_metrics").upsert(rows);
+      if (rows.length && canSave) await sb.from("activity_metrics").upsert(rows);
       return rows;
     }
 
@@ -67,27 +69,27 @@
       const ids = acts.map((a) => a.activity_id);
       const out = {};
       for (let i = 0; i < ids.length; i += 200) {
-        const { data } = await sb.from("activity_metrics").select("*").in("activity_id", ids.slice(i, i + 200));
+        const { data } = await own(sb.from("activity_metrics").select("*")).in("activity_id", ids.slice(i, i + 200));
         for (const r of data || []) out[r.activity_id] = r;
       }
       // resting HR per day
       const dates = [...new Set(acts.map((a) => a.date))].sort();
       const rhr = {};
       if (dates.length) {
-        const { data: ds } = await sb.from("days").select("date, rhr").gte("date", dates[0]).lte("date", dates[dates.length - 1]);
+        const { data: ds } = await own(sb.from("days").select("date, rhr")).gte("date", dates[0]).lte("date", dates[dates.length - 1]);
         for (const d of ds || []) if (d.rhr) rhr[d.date] = d.rhr;
       }
       // lap zones set by hand
       const ov = {};
       for (let i = 0; i < ids.length; i += 200) {
-        const { data } = await sb.from("lap_zones").select("activity_id, zones").in("activity_id", ids.slice(i, i + 200));
+        const { data } = await own(sb.from("lap_zones").select("activity_id, zones")).in("activity_id", ids.slice(i, i + 200));
         for (const r of data || []) ov[r.activity_id] = r.zones;
       }
       const stale = acts.filter((a) => !out[a.activity_id] || out[a.activity_id].calc_key !== key(zones, a, rhr[a.date], ov[a.activity_id]));
       for (let i = 0; i < stale.length; i += 6) {
         const batch = stale.slice(i, i + 6);
         onProgress && onProgress(i, stale.length);
-        const { data: streams } = await sb.from("activity_streams").select("activity_id, series, laps").in("activity_id", batch.map((a) => a.activity_id));
+        const { data: streams } = await own(sb.from("activity_streams").select("activity_id, series, laps")).in("activity_id", batch.map((a) => a.activity_id));
         const byId = Object.fromEntries((streams || []).map((s) => [s.activity_id, { ...s, lapZones: ov[s.activity_id] }]));
         const rows = await save(batch.map((a) => compute(a, byId[a.activity_id], zones, rhr[a.date])));
         for (const r of rows) out[r.activity_id] = r;

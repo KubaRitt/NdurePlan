@@ -83,6 +83,11 @@
     .chip .v { color: var(--mute); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .chip.unlinked { border-style: dashed; }
     .chip.garmin { background: var(--panel-2); border-color: transparent; color: var(--text-2); }
+    .chip.plan { background: transparent; border: 1px dashed #a5b4fc; color: #3730a3; }
+    .chip.plan .k { font-size: 10px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #6366f1; }
+    .day.sel .chip.plan { background: transparent; color: #c7d2fe; border-color: #6366f1; }
+    .sess.plan { border-style: dashed; border-color: #a5b4fc; background: #fafaff; }
+    .sess.plan .by { font-size: 11px; color: var(--mute); font-weight: 500; margin-left: auto; }
     .chip .w { font-size: 10px; color: var(--ok); }
     .day.sel .chip { background: #27272a; border-color: #3f3f46; color: #fff; }
     .day.sel .chip .v { color: #a1a1aa; }
@@ -205,9 +210,9 @@
         <h2 id="month-title"></h2>
         <div class="acts">
           <button class="inline" id="today">Today</button>
-          <button class="inline" id="sync">Sync Garmin</button>
-          <button class="inline" id="prompt">Prompt</button>
-          <button class="inline primary" id="import">Import diary</button>
+          <button class="inline own-only" id="sync">Sync Garmin</button>
+          <button class="inline own-only" id="prompt">Prompt</button>
+          <button class="inline primary own-only" id="import">Import diary</button>
           <input type="file" id="file" accept=".json,application/json" hidden>
         </div>
       </div>
@@ -241,6 +246,7 @@
   <script src="prompt.js"></script>
   <script src="laps.js"></script>
   <script src="metrics.js"></script>
+  <script src="view.js"></script>
   <script>
     const sb = supabase.createClient(NDURE.url, NDURE.key);
     const $ = (id) => document.getElementById(id);
@@ -262,7 +268,8 @@
       const q = new URLSearchParams(location.search).get("d");
       if (/^\d{4}-\d{2}-\d{2}$/.test(q || "")) { const [y, m, d] = q.split("-").map(Number); sel = new Date(y, m - 1, d); view = new Date(y, m - 1, 1); }
     }
-    let data = { days: {}, sessions: [], acts: [] };
+    let data = { days: {}, sessions: [], acts: [], plans: [] };
+    let V = null, M = null; // whose training (view.js) and their metrics
 
     function toast(t, err) {
       const el = $("toast"); el.textContent = t; el.className = "toast on" + (err ? " err" : "");
@@ -272,13 +279,14 @@
     // ---------- data ----------
     async function load() {
       const from = ymd(monday(view)), to = ymd(addDays(monday(new Date(view.getFullYear(), view.getMonth() + 1, 0)), 6));
-      const [d, s, a] = await Promise.all([
-        sb.from("days").select("*").gte("date", from).lte("date", to),
-        sb.from("diary_sessions").select("*").gte("date", from).lte("date", to).order("ord"),
-        sb.from("garmin_activities").select("activity_id,date,start_local,name,sport_key,family,duration_s,distance_m,avg_hr,max_hr,elev_m,load,aerobic_te").gte("date", from).lte("date", to).order("start_local"),
+      const [d, s, a, p] = await Promise.all([
+        sb.from("days").select("*").eq("user_id", V.id).gte("date", from).lte("date", to),
+        sb.from("diary_sessions").select("*").eq("user_id", V.id).gte("date", from).lte("date", to).order("ord"),
+        sb.from("garmin_activities").select("activity_id,date,start_local,name,sport_key,family,duration_s,distance_m,avg_hr,max_hr,elev_m,load,aerobic_te").eq("user_id", V.id).gte("date", from).lte("date", to).order("start_local"),
+        sb.from("planned_sessions").select("*").eq("athlete_id", V.id).gte("date", from).lte("date", to).order("ord").order("created_at"),
       ]);
       if (d.error || s.error || a.error) toast((d.error || s.error || a.error).message, true);
-      data = { days: Object.fromEntries((d.data ?? []).map((r) => [r.date, r])), sessions: s.data ?? [], acts: a.data ?? [] };
+      data = { days: Object.fromEntries((d.data ?? []).map((r) => [r.date, r])), sessions: s.data ?? [], acts: a.data ?? [], plans: p.data ?? [] };
       render();
     }
 
@@ -286,7 +294,7 @@
       const ss = data.sessions.filter((s) => s.date === key);
       const aa = data.acts.filter((a) => a.date === key);
       const linkedIds = new Set(ss.filter((s) => s.activity_id).map((s) => String(s.activity_id)));
-      return { d: data.days[key], ss, aa, garminOnly: aa.filter((a) => !linkedIds.has(String(a.activity_id))) };
+      return { d: data.days[key], ss, aa, garminOnly: aa.filter((a) => !linkedIds.has(String(a.activity_id))), pp: data.plans.filter((p) => p.date === key) };
     };
     const actById = (id) => data.acts.find((a) => String(a.activity_id) === String(id));
 
@@ -357,12 +365,15 @@
     }
     const chipGarmin = (a) => `<span class="chip garmin" title="Garmin only"><i class="dot" style="background:${famColor(a.family)}"></i><span class="lbl">${esc(a.name || FAM[a.family] || a.sport_key)}</span><span class="v">${[hm(a.duration_s), km(a.distance_m)].filter(Boolean).join(" · ")}</span></span>`;
 
+    const planV = (p) => [p.duration_min ? hm(p.duration_min * 60) : "", p.distance_km ? km(p.distance_km * 1000) : ""].filter(Boolean).join(" · ");
+    const chipPlan = (p) => `<span class="chip plan" title="${esc(p.description || "Planned")}"><span class="k">Plan</span><i class="dot" style="background:${famColor(p.family || "other")}"></i><span class="lbl">${esc(p.title || FAM[p.family] || "Session")}</span>${planV(p) ? `<span class="v">${planV(p)}</span>` : ""}</span>`;
+
     function renderTimeline() {
       $("month-title").textContent = view.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
       const last = new Date(view.getFullYear(), view.getMonth() + 1, 0).getDate();
       let h = "";
       for (let i = 1; i <= last; i++) {
-        const d = new Date(view.getFullYear(), view.getMonth(), i), k = ymd(d), { d: day, ss, garminOnly } = dayData(k);
+        const d = new Date(view.getFullYear(), view.getMonth(), i), k = ymd(d), { d: day, ss, garminOnly, pp } = dayData(k);
         const isSel = +d === +sel, isWe = d.getDay() === 0 || d.getDay() === 6;
         const wn = isoWeek(d);
         const cls = [isSel ? "sel" : isWe ? "we" : "", wn % 2 ? "odd" : "", d.getDay() === 1 ? "mon" : "", d.getDay() === 0 ? "sun" : ""].filter(Boolean).join(" ");
@@ -372,8 +383,8 @@
           <div class="body">
             ${day?.feel ? `<span class="feel" style="background:${feelColor(day.feel)}" title="Feel ${day.feel}/5">${day.feel}</span>` : ""}
             ${(day?.tags ?? []).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}
-            ${ss.map(chipFor).join("")}${garminOnly.map(chipGarmin).join("")}
-            ${!ss.length && !garminOnly.length && day?.note ? `<span class="snip">${esc(day.note)}</span>` : ""}
+            ${pp.map(chipPlan).join("")}${ss.map(chipFor).join("")}${garminOnly.map(chipGarmin).join("")}
+            ${!ss.length && !garminOnly.length && !pp.length && day?.note ? `<span class="snip">${esc(day.note)}</span>` : ""}
           </div>
         </div>`;
       }
@@ -383,11 +394,15 @@
 
     const TAGS = ["sick", "sore", "injury", "travel", "race", "rest", "altitude", "heat"];
     function renderDetail() {
-      const k = ymd(sel), { d, ss, aa } = dayData(k);
+      const k = ymd(sel), { d, ss, aa, pp } = dayData(k);
       const stat = (v, l) => `<div><b>${v ?? "–"}</b><span>${l}</span></div>`;
       const sleep = d?.sleep_s ? `${Math.floor(d.sleep_s / 3600)}:${String(Math.round((d.sleep_s % 3600) / 60)).padStart(2, "0")}` : null;
       let h = `<div class="dh"><h2>${sel.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</h2><span class="saved" id="saved"></span></div>
         <div class="stats">${stat(d?.hrv ? d.hrv + " ms" : null, "HRV")}${stat(d?.rhr ? d.rhr + " bpm" : null, "Resting HR")}${stat(sleep, "Sleep")}</div>`;
+      // ---- plan: the athlete and their coach can both add and edit ----
+      h += `<div class="sec">Plan</div>`;
+      h += pp.map(planEditor).join("") || (V.isMe ? "" : `<div class="empty" style="padding:2px 0 8px">Nothing planned yet.</div>`);
+      h += `<div class="addrow"><button class="inline ghost" id="add-plan">+ Plan a session</button></div>`;
       // ---- day: feel, tags, note ----
       h += `<div class="sec">Day</div><div class="ed" data-day>
         <div class="r"><span class="lab">Feel</span><span class="pick feel-pick">${[1, 2, 3, 4, 5].map((n) => `<button data-feel="${n}" class="${d?.feel === n ? "on" : ""}" style="${d?.feel === n ? `background:${feelColor(n)}` : ""}" aria-pressed="${d?.feel === n}">${n}</button>`).join("")}</span></div>
@@ -411,8 +426,13 @@
             ${aa.filter((x) => !linkedOf(x)).map((x) => `<option value="${x.activity_id}">${String(x.start_local).slice(11, 16)} · ${esc(x.name || x.sport_key)} · ${hm(x.duration_s)}</option>`).join("")}
             </select></details>` : ""}</div>`;
       }
-      h += `<div class="addrow"><button class="inline ghost" id="add-sess">+ Add session without Garmin</button></div>`;
+      h += `<div class="addrow own-only"><button class="inline ghost" id="add-sess">+ Add session without Garmin</button></div>`;
       $("detail").innerHTML = h;
+      if (!V.isMe) { // coach: the diary is read only
+        $("detail").querySelectorAll(".ed:not(.ped) :is(input,textarea,select,button), .relink").forEach((el) => (el.disabled = true, el.tagName === "DETAILS" && el.remove()));
+        $("detail").querySelectorAll(".ed:not(.ped) [data-del]").forEach((el) => el.remove());
+      }
+      bindPlans(k);
       $("detail").querySelectorAll("select[data-sid]").forEach((el) => (el.onchange = () => relink(el.dataset.sid, el.value)));
       bindEditors(k);
       fillStrips();
@@ -434,6 +454,47 @@
           ${sx && !a ? `<button class="del" data-del="${sx.id}" style="margin-left:auto">Delete</button>` : ""}</div>
         <textarea data-f="note" placeholder="Notes: how it felt, the workout, anything">${esc(sx?.note || "")}</textarea>
       </div>`;
+    }
+
+    // ---- planned sessions ----
+    function planEditor(p) {
+      const by = p.created_by && p.created_by !== V.id ? `by ${esc(p.created_by_name || "coach")}` : "";
+      return `<div class="sess plan"><div class="ed ped" data-plan="${p.id}">
+        <div class="r"><input class="grow" data-pf="title" value="${esc(p.title)}" placeholder="e.g. 5×1 km AP2, long run, gym" aria-label="Planned session">
+          <span class="by">${by}</span></div>
+        <div class="r"><select data-pf="family" aria-label="Sport">${Object.entries(FAM).map(([f, l]) => `<option value="${f}" ${(p.family || "run") === f ? "selected" : ""}>${l}</option>`).join("")}</select>
+          <input class="num" data-pf="duration_min" type="number" min="0" step="5" value="${p.duration_min ?? ""}" placeholder="min" aria-label="Minutes">
+          <input class="num" data-pf="distance_km" type="number" min="0" step="0.5" value="${p.distance_km ?? ""}" placeholder="km" aria-label="Km">
+          <button class="del" data-pdel="${p.id}" style="margin-left:auto">Delete</button></div>
+        <textarea data-pf="description" placeholder="Details: warm-up, reps, paces, zones…">${esc(p.description)}</textarea>
+      </div></div>`;
+    }
+    async function savePlan(id, patch) {
+      const { data: r, error } = await sb.from("planned_sessions").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id).select().single();
+      if (error) return savedMsg(error.message, true);
+      Object.assign(data.plans.find((x) => x.id === id) || {}, r); savedMsg("Saved"); renderTimeline();
+    }
+    function bindPlans(date) {
+      $("detail").querySelectorAll("[data-plan]").forEach((ed) => {
+        const id = ed.dataset.plan;
+        ed.querySelectorAll("[data-pf]").forEach((el) => {
+          const f = el.dataset.pf, num = f === "duration_min" || f === "distance_km";
+          const fire = () => later("p" + id + f, () => savePlan(id, { [f]: num ? (el.value === "" ? null : Number(el.value)) : el.value }), el.tagName === "SELECT" ? 0 : 600);
+          el.oninput = fire; if (el.tagName === "SELECT") el.onchange = fire;
+        });
+        ed.querySelector("[data-pdel]").onclick = async () => {
+          const { error } = await sb.from("planned_sessions").delete().eq("id", id);
+          if (error) return toast(error.message, true);
+          data.plans = data.plans.filter((x) => x.id !== id); render(); toast("Planned session deleted");
+        };
+      });
+      $("add-plan").onclick = async () => {
+        const ord = data.plans.filter((x) => x.date === date).length;
+        const { data: r, error } = await sb.from("planned_sessions").insert({ athlete_id: V.id, date, ord, family: "run", created_by_name: V.isMe ? null : V.myName }).select().single();
+        if (error) return toast(error.message, true);
+        data.plans.push(r); render();
+        $("detail").querySelector(`[data-plan="${r.id}"] input`)?.focus();
+      };
     }
 
     // ---- saving (debounced, quietly) ----
@@ -522,8 +583,9 @@
     }
     // Saved track + watch laps straight from the database; only fetched from Garmin when not saved yet
     async function savedActivity(id) {
-      const { data } = await sb.from("activity_streams").select("series, workout, laps").eq("activity_id", id).maybeSingle();
+      const { data } = await sb.from("activity_streams").select("series, workout, laps").eq("user_id", V.id).eq("activity_id", id).maybeSingle();
       if (data && data.laps) return data;
+      if (!V.isMe) throw new Error("not saved yet");
       return invoke("garmin", { action: "streams", activity_id: Number(id) });
     }
     // Save tracks + laps for every activity in a range that isn't saved yet (runs in ~45 s chunks)
@@ -535,11 +597,10 @@
       }
     }
     const lapCache = new Map();
-    const M = NdureMetrics(sb);
     async function lapsFor(id, fam) {
       if (lapCache.has(id)) return lapCache.get(id);
       const p = (async () => {
-        const [zones, saved0, lz] = await Promise.all([M.settings(), savedActivity(id), sb.from("lap_zones").select("zones").eq("activity_id", id).maybeSingle()]);
+        const [zones, saved0, lz] = await Promise.all([M.settings(), savedActivity(id), sb.from("lap_zones").select("zones").eq("user_id", V.id).eq("activity_id", id).maybeSingle()]);
         const saved = { ...saved0, lapZones: lz.data?.zones || null };
         const act = actById(id);
         const res = NdureLaps.analyse(saved.series, fam, zones, saved.laps, saved.lapZones);
@@ -674,7 +735,9 @@
     (async () => {
       const { data: s } = await sb.auth.getSession();
       if (!s.session) return location.replace("index.html");
-      $("who").textContent = s.session.user.email;
+      V = await NdureView(sb, s.session);
+      V.myName = s.session.user.user_metadata?.full_name || s.session.user.email;
+      M = NdureMetrics(sb, V.id, V.isMe);
       $("app").hidden = false;
       await load(); scrollToSel();
     })();

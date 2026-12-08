@@ -102,6 +102,24 @@
     .hint { font-size: 12px; font-weight: 500; color: var(--mute); margin-left: 6px; letter-spacing: 0; }
     .chart.strip { height: 46px; margin-top: 2px; }
     .now { display: flex; gap: 6px; flex-wrap: wrap; }
+    /* training year */
+    .s-sel { font: inherit; font-size: 12px; font-weight: 600; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); width: auto; }
+    .s-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) 1.6fr 1.6fr; gap: 10px 18px; align-items: end; margin: 6px 0 4px; }
+    .s-sum b { display: block; font-size: 20px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+    .s-sum span { font-size: 11px; color: var(--mute); }
+    .s-sum .wide { display: flex; flex-direction: column; gap: 4px; }
+    .s-sum .wide .mb { height: 14px; }
+    @media (max-width: 900px) { .s-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); } .s-sum .wide { grid-column: span 2; } }
+    .s-chart text.d { font-size: 9px; fill: var(--faint); }
+    .mb { display: flex; height: 10px; border-radius: 3px; overflow: hidden; gap: 1px; min-width: 120px; }
+    .mb i { min-width: 1px; }
+    .s-wrap { max-height: 380px; overflow: auto; margin-top: 10px; }
+    .s-tbl { min-width: 640px; }
+    .s-tbl th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+    .s-tbl td.w, .s-tbl th.w { width: 22%; }
+    .s-tbl td.w .mb { width: 100%; }
+    .s-tbl tr.cur td { background: #f8fafc; }
+    .s-tbl .up { color: var(--ok); } .s-tbl .down { color: var(--danger); } .s-tbl .mute { color: var(--faint); }
     .empty { color: var(--mute); font-size: 13px; padding: 36px 0; text-align: center; }
     .note { font-size: 11px; color: var(--mute); margin-top: 8px; }
     .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px); opacity: 0; background: var(--text); color: #fff; font-size: 13px; font-weight: 550; padding: 10px 16px; border-radius: 10px; transition: transform .4s var(--spring), opacity .2s; z-index: 60; max-width: calc(100vw - 32px); }
@@ -127,7 +145,7 @@
   <main class="page" id="app" hidden>
     <div class="head">
       <div><h1>Dashboard</h1></div>
-      <button class="inline" id="sync">Sync last 120 days</button>
+      <button class="inline own-only" id="sync">Sync last 120 days</button>
     </div>
 
     <!-- 1 · where you are now -->
@@ -149,6 +167,16 @@
       </div>
       <div class="chart" id="rchart"></div>
       <div class="legend" id="rleg"></div>
+    </section>
+
+    <!-- training year: weeks and 4-week cycles -->
+    <section class="panel" id="season">
+      <div class="ph"><div><h2 class="s-title">Training year</h2><p class="s-note"></p></div></div>
+      <div class="filters ctrl s-ctrl"></div>
+      <div class="s-sum"></div>
+      <div class="chart s-chart" style="height:240px"></div>
+      <div class="legend s-leg"></div>
+      <div class="tbl-wrap s-wrap"><table class="s-tbl"></table></div>
     </section>
 
     <!-- 3 · heart vs legs -->
@@ -195,9 +223,12 @@
   <script src="config.js"></script>
   <script src="laps.js"></script>
   <script src="metrics.js"></script>
+  <script src="view.js"></script>
+  <script src="season.js"></script>
   <script>
     const sb = supabase.createClient(NDURE.url, NDURE.key);
-    const L = NdureLaps, M = NdureMetrics(sb);
+    const L = NdureLaps;
+    let M = null, V = null, SEASON = null;
     const $ = (id) => document.getElementById(id);
     const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
@@ -233,8 +264,8 @@
     async function load(from = ymd(addDays(today, -(SHOW + BACK - 1)))) {
       const to = ymd(today);
       const [a, s] = await Promise.all([
-        sb.from("garmin_activities").select("activity_id,date,family,sport_key,duration_s,distance_m").gte("date", from).lte("date", to),
-        sb.from("diary_sessions").select("date,family,duration_min,distance_km,activity_id").gte("date", from).lte("date", to).is("activity_id", null),
+        sb.from("garmin_activities").select("activity_id,date,family,sport_key,duration_s,distance_m").eq("user_id", V.id).gte("date", from).lte("date", to),
+        sb.from("diary_sessions").select("date,family,duration_min,distance_km,activity_id").eq("user_id", V.id).gte("date", from).lte("date", to).is("activity_id", null),
       ]);
       if (a.error || s.error) toast((a.error || s.error).message, true);
       loadedFrom = from;
@@ -253,6 +284,7 @@
       } catch (e) { toast("Couldn't calculate load: " + e.message, true); }
       ready = true; $("roll-sub").textContent = "";
       buildDaily(); renderAll();
+      SEASON.start(zones).catch((e) => toast("Training year: " + e.message, true));
     }
 
     const rollOf = (v, w) => { let s = 0; return v.map((x, i) => { s += x; if (i >= w) s -= v[i - w]; return s; }); };
@@ -746,7 +778,7 @@
     }
 
     $("d-period").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; dPeriod = +b.dataset.v; $("d-period").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); renderDist(); };
-    addEventListener("resize", () => { clearTimeout(renderAll.t); renderAll.t = setTimeout(() => daily && (renderRolling(), renderBalance(), renderDist()), 120); });
+    addEventListener("resize", () => { clearTimeout(renderAll.t); renderAll.t = setTimeout(() => { if (daily) { renderRolling(); renderBalance(); renderDist(); } SEASON?.redraw(); }, 150); });
 
     // ================= sync =================
     $("sync").onclick = async () => {
@@ -779,7 +811,9 @@
     (async () => {
       const { data } = await sb.auth.getSession();
       if (!data.session) return location.replace("index.html");
-      $("who").textContent = data.session.user.email;
+      V = await NdureView(sb, data.session);
+      M = NdureMetrics(sb, V.id, V.isMe);
+      SEASON = NdureSeason({ sb, V, M, el: $("season"), today, onProgress: (i, n) => ($("season").querySelector(".s-note").textContent = `Calculating zones ${i}/${n}…`) });
       $("app").hidden = false;
       load();
     })();

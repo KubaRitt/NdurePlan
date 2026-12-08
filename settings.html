@@ -29,6 +29,17 @@
     .zone-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
     .zone-chips span { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 4px; color: #18181b; }
     .help { color: var(--mute); font-size: 13px; margin: 6px 0 0; max-width: 680px; }
+    .r2 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .r2 label { font-size: 13px; font-weight: 600; }
+    .r2 .unit { font-size: 12px; color: var(--mute); }
+    .share { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 8px; }
+    @media (max-width: 640px) { .share { grid-template-columns: 1fr; } }
+    .share h3 { font-size: 13px; margin: 6px 0 0; }
+    .code { font: 700 18px/1 ui-monospace, Menlo, monospace; letter-spacing: .12em; background: var(--panel-2); border: 1px dashed var(--faint); border-radius: 6px; padding: 7px 10px; }
+    .people { list-style: none; margin: 10px 0 0; padding: 0; }
+    .people li { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px solid var(--line-2); font-size: 13px; }
+    .people li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .people li.none { color: var(--mute); }
   </style>
 </head>
 <body>
@@ -63,6 +74,25 @@
     </section>
 
     <!-- ZONES -->
+    <!-- COACH SHARING -->
+    <section class="card">
+      <div class="top"><h2>Coach</h2><span class="pill" id="share-pill">private</span></div>
+      <p class="help">Give your coach a code: they can see your calendar, activities and dashboard (read only) and plan sessions for you. Codes work once and expire after 7 days.</p>
+      <div class="share">
+        <div>
+          <h3>Share my training</h3>
+          <div class="r2"><button class="inline" id="make-code">Create a code</button><code class="code" id="code" hidden></code><button class="inline ghost" id="copy-code" hidden>Copy</button></div>
+          <ul class="people" id="coaches"></ul>
+        </div>
+        <div>
+          <h3>I'm a coach</h3>
+          <div class="r2"><input id="redeem-code" placeholder="Athlete's code" autocomplete="off" style="max-width:180px;text-transform:uppercase"><button class="inline" id="redeem">Add athlete</button></div>
+          <ul class="people" id="athletes"></ul>
+        </div>
+      </div>
+      <p class="msg" id="share-msg"></p>
+    </section>
+
     <section class="card">
       <h2>Heart-rate zones</h2>
       <p class="help">Upper limit of each zone in bpm, per sport. Laps are coloured by their average heart rate. Walking, strength and anything else use <b>Other</b>.</p>
@@ -103,6 +133,13 @@
       <p class="help" id="ld-preview"></p>
     </section>
 
+    <!-- TRAINING YEAR -->
+    <section class="card">
+      <h2>Training year</h2>
+      <p class="help">The dashboard counts weeks (Monday–Sunday) and 4-week cycles from this day, and compares seasons that start on the same day each year.</p>
+      <div class="r2"><label for="season-start">Season starts on</label><input type="date" id="season-start" style="max-width:180px"><span class="unit" id="season-hint"></span></div>
+    </section>
+
     <!-- NEUROMUSCULAR -->
     <section class="card">
       <h2><i class="sw" style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--z-nm);margin-right:8px"></i>Neuromuscular</h2>
@@ -124,6 +161,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
   <script src="laps.js"></script>
+  <script src="view.js"></script>
   <script>
     const sb = supabase.createClient(NDURE.url, NDURE.key);
     const $ = (id) => document.getElementById(id);
@@ -226,6 +264,8 @@
       });
       if (!readLoad()) bad = true;
       out.load = loadCfg;
+      const ss = $("season-start").value; // YYYY-MM-DD → only month and day are kept
+      out.season_start = /^\d{4}-\d{2}-\d{2}$/.test(ss) ? ss.slice(5) : (zones.season_start || "11-02");
       return bad ? null : out;
     }
 
@@ -263,16 +303,71 @@
       zones = z; msg("save-msg", "Saved. Laps and loads update the next time they're shown.", "ok");
     };
 
+    // ---- training year ----
+    function renderSeason() {
+      const md = zones.season_start || "11-02", t = new Date(), y = t.getFullYear();
+      const start = (yy) => new Date(`${yy}-${md}T00:00`);
+      const cur = start(y) <= t ? start(y) : start(y - 1);
+      $("season-start").value = `${cur.getFullYear()}-${md}`;
+      const upd = () => { const v = $("season-start").value; if (v) $("season-hint").textContent = `every year from ${new Date(v + "T00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" })}`; };
+      $("season-start").oninput = upd; upd();
+    }
+
+    // ---- coach sharing ----
+    const ALPH = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I
+    const newCode = () => Array.from(crypto.getRandomValues(new Uint32Array(8)), (x) => ALPH[x % ALPH.length]).join("");
+    const escH = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    async function renderShare() {
+      const [{ data: links }, { data: codes }] = await Promise.all([
+        sb.from("coach_links").select("athlete_id, coach_id, athlete_name, coach_name, created_at"),
+        sb.from("share_codes").select("code, expires_at").eq("athlete_id", me.id).gt("expires_at", new Date().toISOString()).order("created_at", { ascending: false }).limit(1),
+      ]);
+      const coaches = (links ?? []).filter((l) => l.athlete_id === me.id), athletes = (links ?? []).filter((l) => l.coach_id === me.id);
+      $("share-pill").textContent = coaches.length ? `shared with ${coaches.length}` : "private";
+      $("share-pill").className = "pill" + (coaches.length ? " ok" : "");
+      const li = (name, attr, id, extra = "") => `<li><span>${escH(name)}</span>${extra}<button class="inline ghost" ${attr}="${id}">Remove</button></li>`;
+      $("coaches").innerHTML = coaches.length ? coaches.map((c) => li(c.coach_name || "Coach", "data-coach", c.coach_id)).join("") : `<li class="none">No coach yet</li>`;
+      $("athletes").innerHTML = athletes.length ? athletes.map((a) => li(a.athlete_name || "Athlete", "data-athlete", a.athlete_id, `<button class="inline ghost" data-open="${a.athlete_id}">Open</button>`)).join("") : `<li class="none">No athletes yet</li>`;
+      if (codes?.[0]) showCode(codes[0].code, codes[0].expires_at);
+      document.querySelectorAll("[data-coach]").forEach((b) => (b.onclick = () => unlink(me.id, b.dataset.coach)));
+      document.querySelectorAll("[data-athlete]").forEach((b) => (b.onclick = () => unlink(b.dataset.athlete, me.id)));
+      document.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => { try { localStorage.setItem("ndure.view", b.dataset.open); } catch {} location.href = "calendar.html"; }));
+    }
+    function showCode(code, exp) {
+      $("code").hidden = $("copy-code").hidden = false; $("code").textContent = code;
+      $("code").title = "Valid until " + new Date(exp).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+    }
+    async function unlink(athlete, coach) {
+      const { error } = await sb.from("coach_links").delete().eq("athlete_id", athlete).eq("coach_id", coach);
+      if (error) return msg("share-msg", error.message, "err");
+      msg("share-msg", "Removed.", "ok"); renderShare();
+    }
+    $("make-code").onclick = async () => {
+      const code = newCode();
+      const { data, error } = await sb.from("share_codes").insert({ code }).select("code, expires_at").single();
+      if (error) return msg("share-msg", error.message, "err");
+      showCode(data.code, data.expires_at); msg("share-msg", "Send this code to your coach. It works once, for 7 days.", "ok");
+    };
+    $("copy-code").onclick = async () => { try { await navigator.clipboard.writeText($("code").textContent); $("copy-code").textContent = "Copied"; setTimeout(() => ($("copy-code").textContent = "Copy"), 1500); } catch {} };
+    $("redeem").onclick = async () => {
+      const code = $("redeem-code").value.trim().toUpperCase();
+      if (code.length < 6) return msg("share-msg", "Type the code your athlete gave you.", "err");
+      const { data, error } = await sb.rpc("redeem_share_code", { p_code: code });
+      if (error) return msg("share-msg", error.message, "err");
+      $("redeem-code").value = ""; msg("share-msg", `Added ${data.athlete_name}. Pick them in the menu at the top to see their training.`, "ok");
+      renderShare();
+    };
+
     $("logout").onclick = () => sb.auth.signOut();
     (async () => {
       const { data } = await sb.auth.getSession();
       if (!data.session) return location.replace("index.html");
       me = data.session.user;
-      $("who").textContent = me.email;
+      await NdureView(sb, data.session);
       $("app").hidden = false;
-      const { data: row } = await sb.from("user_settings").select("zones").maybeSingle();
+      const { data: row } = await sb.from("user_settings").select("zones").eq("user_id", me.id).maybeSingle();
       zones = row?.zones || {};
-      render(); renderLoad(); refreshKey();
+      render(); renderLoad(); refreshKey(); renderSeason(); renderShare();
     })();
     sb.auth.onAuthStateChange((e) => { if (e === "SIGNED_OUT") location.replace("index.html"); });
   </script>

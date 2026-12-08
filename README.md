@@ -90,15 +90,30 @@ Everything is rolling (windows ending today), not calendar weeks.
    - Window: 7·14·28 (three rolling sums together, line only) · Day · 7 d · 14 d · 28 d rolling sum.
    - Line or bars (volume bars stack by sport, HR + Body bars sit side by side).
    - Range: 1 week · 1 month · 3 months · custom dates (older data is loaded when needed).
-3. **Heart vs legs**: HR load and body load each as % of a normal week, on one scale, daily HR and body
+3. **Training year**: Monday–Sunday weeks or 4-week cycles counted from the season start (Settings →
+   Training year, default 2 November). Bars show time or km, split by HR zone (second by second) or by sport;
+   km leaves out "Other". A black line marks the same week/cycle 1, 2 or 3 seasons ago. Below: season totals,
+   h and km per week, and a table per week/cycle with run km, ski km, zone and sport mix, and the change
+   against the compared season.
+4. **Heart vs legs**: HR load and body load each as % of a normal week, on one scale, daily HR and body
    load as bars underneath.
-4. **Where your time goes**: per sport and period (7 / 28 / 90 d), second-by-second heart rate in 5 bpm bins
+5. **Where your time goes**: per sport and period (7 / 28 / 90 d), second-by-second heart rate in 5 bpm bins
    and pace (run/walk, min/km) or speed (km/h), each bar coloured by HR zone (speed bars by the average HR
    at that speed). The outline shows the previous period of the same length. Histograms are stored per activity in `activity_metrics.hist`.
-5. **Per sport**: distance / time / sessions for 7, 14, 28 days. Garmin activities plus diary sessions that
+6. **Per sport**: distance / time / sessions for 7, 14, 28 days. Garmin activities plus diary sessions that
    aren't linked to one.
 
 **Sync last 120 days** refreshes Garmin in two 60-day calls, then saves any new tracks.
+
+## Coach and planning
+
+- Settings → Coach → **Create a code** gives an 8-character code (one use, 7 days). The coach types it under
+  **I'm a coach**. Either side can remove the link.
+- A coach picks the athlete in the menu at the top. Calendar, activities and dashboard then show the athlete's
+  training read only (`view.js` filters every query by the viewed user; RLS policy "coach read" allows it).
+- **Plan**: in the calendar's day panel, the athlete and their coach can add, edit and delete planned sessions
+  (title, sport, minutes, km, details). They show as dashed "Plan" chips in the day list. Table `planned_sessions`.
+- Database: `coach_links`, `share_codes`, `planned_sessions`, functions `redeem_share_code` and `is_coach_of`.
 
 ## Laps and zones
 

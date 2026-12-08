@@ -106,3 +106,11 @@ pre {
   .appbar nav a { padding: 6px 7px; }
   .appbar button { padding: 8px 6px; }
 }
+
+/* coach view: switcher in the header, banner, and everything that only the owner may do hidden */
+.viewas { font: inherit; font-size: 13px; font-weight: 600; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); max-width: 200px; }
+.coachbar { position: sticky; top: 56px; z-index: 39; display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; padding: 7px 16px; background: #eef2ff; color: #3730a3; font-size: 13px; border-bottom: 1px solid #c7d2fe; }
+.coach-view .own-only { display: none !important; }
+.coach-view .ed:not(.ped) :disabled { opacity: .7; cursor: default; }
+.coach-view .ed:not(.ped) textarea:disabled:placeholder-shown, .coach-view .ed:not(.ped) input:disabled:placeholder-shown { display: none; }
+@media (max-width: 640px) { .viewas { max-width: 120px; font-size: 12px; padding: 4px 6px; } }
